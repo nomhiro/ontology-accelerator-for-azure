@@ -54,7 +54,7 @@ from ontology_core.deprecation import (
     TargetStatus,
     term_lifecycle,
 )
-from ontology_core.models import OntologyVersionStatus
+from ontology_core.models import OntologyVersion, OntologyVersionStatus
 from ontology_core.r2rml import R2rmlMapping, data_iri_prefix, parse_mapping
 
 __all__ = ["MappingRejectedError", "ValidatedMapping", "validate_mapping"]
@@ -93,15 +93,15 @@ def _owning_namespace(iri: str, base_iris: list[tuple[str, str]]) -> str | None:
     return None if best is None else best[1]
 
 
-async def _current_approved(versions: VersionRepository, namespace: str) -> tuple[str, str] | None:
-    """現行の承認済み版の `(version, blob_path)`。無ければ `None`。
+async def _current_approved(versions: VersionRepository, namespace: str) -> OntologyVersion | None:
+    """現行の承認済み版。無ければ `None`。
 
     **`approved` だけを見る。** `in-review` の版に実在する用語を根拠に
     マッピングを通すと、その版が却下されたときにマッピングだけが残る。
     """
     for row in await versions.list_for(namespace):
         if row.status is OntologyVersionStatus.APPROVED:
-            return row.version, row.blob_path
+            return row
     return None
 
 
@@ -211,14 +211,14 @@ async def _check_own_vocabulary(
         # 版が無い段階のマッピングは異常ではない。**照合していないことは
         # `None` として記録に残る。**
         return None
-    version, blob_path = current
+    version = current.version
     if not own_iris:
         # 自分の語彙を 1 つも使っていない(すべて外部語彙)。**照合する対象が
         # 無いだけで、版は読めている。** 版を記録して通す。
         return version
 
     try:
-        turtle = await blob.get_version(blob_path)
+        turtle = await blob.get_version(current.blob_path, content_hash=current.content_hash)
         lifecycles = term_lifecycle(turtle, own_iris)
     except (BlobStoreError, DeprecationCheckError) as exc:
         # **「読めなかった」を「実在する」にしない。**

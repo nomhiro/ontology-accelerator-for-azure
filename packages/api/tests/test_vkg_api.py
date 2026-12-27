@@ -185,14 +185,14 @@ class _ReadFails(OntologyBlobStore):
     def __getattr__(self, name: str) -> Any:
         return getattr(self._real, name)
 
-    async def get_version(self, blob_path: str) -> str:
+    async def get_version(self, blob_path: str, *, content_hash: str | None = None) -> str:
         raise BlobStoreError("Blob を読めませんでした(検証用)")
 
 
 class _ReturnsBroken(_ReadFails):
     """Turtle として解析できない本文を返す代役。"""
 
-    async def get_version(self, blob_path: str) -> str:
+    async def get_version(self, blob_path: str, *, content_hash: str | None = None) -> str:
         return "@prefix v: <https://e.example/vkg#> . v:Broken a"
 
 

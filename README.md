@@ -1593,6 +1593,7 @@ curl -X POST "$API/namespaces/retail-core/unretire"   -H "Authorization: Bearer 
 | `graphs_repaired` | 上記のうち再射影できたもの | 修復した |
 | `foreign_graphs` | 自分たちの IRI 接頭辞に一致しないグラフ | **報告のみ**（削除しない） |
 | `orphan_datasets` / `orphan_blobs` | 正本に対応が無いデータセット・TTL | **報告のみ**（削除しない） |
+| `content_mismatches` | Blob の TTL が、公開したときに記録したハッシュと違う版 | 射影しない。**再実行では直らない**（Blob の以前のバージョンのうち、ハッシュが合うものを戻す） |
 | `failures` | 個別に失敗したもの | 続行して報告した |
 
 **`graphs_repaired` が空でないことは成功報告ではありません。** 正常な運用でストアの内容が失われることはないので、空でないなら上流に原因があります（ローダのスキップ、ストアの再作成、手動操作）。`reconcile` はマニフェストも正本から再生成するため、原因がマニフェストの欠落・破損であれば原因自体も直りますが、それ以外（Blob へ到達できない、`GRAPH_IRI_BASE` の食い違い、ローダのクラッシュ）なら**毎回症状だけを消し続けます**。

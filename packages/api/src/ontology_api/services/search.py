@@ -31,7 +31,7 @@ from ontology_api.repositories.versions import VersionRepository
 from ontology_core.blob import BlobStoreError, OntologyBlobStore
 from ontology_core.config import Settings
 from ontology_core.embedding import EmbeddingClient, EmbeddingError, term_texts
-from ontology_core.models import OntologyVersionStatus
+from ontology_core.models import OntologyVersion, OntologyVersionStatus
 from ontology_core.search import RankedRow, SearchOutcome, clamp_limit, fuse
 
 __all__ = [
@@ -87,8 +87,8 @@ class RebuildOutcome:
     deprecated_terms: tuple[str, ...]
 
 
-async def _approved_version(session: AsyncSession, *, namespace: str) -> tuple[str, str]:
-    """承認済み版の版番号と Blob のパスを返す。
+async def _approved_version(session: AsyncSession, *, namespace: str) -> OntologyVersion:
+    """承認済み版を返す。
 
     Raises:
         SearchUnavailableError: 承認済みの版が無いとき。
@@ -107,7 +107,7 @@ async def _approved_version(session: AsyncSession, *, namespace: str) -> tuple[s
             "**提案中の版からは埋め込みを作りません** — "
             "四眼原則を通っていない語彙を検索に出さないためです"
         )
-    return current.version, current.blob_path
+    return current
 
 
 async def _embed_all(
@@ -151,10 +151,11 @@ async def rebuild_embeddings(
             "埋め込みを作るにはモデルのデプロイが必要です"
         )
 
-    version, blob_path = await _approved_version(session, namespace=namespace)
+    current = await _approved_version(session, namespace=namespace)
+    version = current.version
 
     try:
-        turtle = await blob.get_version(blob_path)
+        turtle = await blob.get_version(current.blob_path, content_hash=current.content_hash)
     except BlobStoreError as exc:
         raise SearchUnavailableError(
             f"承認済み版 {version} の正本を読めませんでした: {exc}"

@@ -7,19 +7,28 @@ Fuseki のローダ(containers/fuseki/load-snapshot.sh)がこのレイアウト�
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Self
 
+from azure.core import MatchConditions
 from azure.core.credentials import AzureNamedKeyCredential, AzureSasCredential
 from azure.core.credentials_async import AsyncTokenCredential
-from azure.core.exceptions import AzureError
+from azure.core.exceptions import AzureError, ResourceExistsError
 from azure.storage.blob.aio import BlobServiceClient, ContainerClient
 
 from ontology_core.graphs import validate_namespace_name, validate_version
 
-__all__ = ["BlobStoreError", "OntologyBlobStore", "blob_path_for", "manifest_path_for"]
+__all__ = [
+    "BlobAlreadyExistsError",
+    "BlobStoreError",
+    "ContentMismatchError",
+    "OntologyBlobStore",
+    "blob_path_for",
+    "manifest_path_for",
+]
 
 
 class BlobStoreError(RuntimeError):
@@ -31,6 +40,19 @@ class BlobStoreError(RuntimeError):
     書き込みをロールバックするかといったトランザクションの境界を判断する。
     `azure.core.exceptions.AzureError`(接続不能・404 等)が生のまま漏れると、
     その判断が壊れて想定していない例外が外側の処理を誤発動させる。
+    """
+
+
+class BlobAlreadyExistsError(BlobStoreError):
+    """その版の TTL が既に置かれていることを表す。上書きはしていない。"""
+
+
+class ContentMismatchError(BlobStoreError):
+    """読んだ TTL が、PostgreSQL に記録したハッシュと一致しないことを表す。
+
+    `BlobStoreError` の子にしてあるのは、呼び出し側が「正本を読めなかった」と
+    同じに扱えるようにするためである(承認も射影もしない。不変条件4)。
+    一時的な障害ではないので、再試行では直らない。
     """
 
 
@@ -143,11 +165,47 @@ class OntologyBlobStore:
         return cls(service.get_container_client(container), prefix=prefix)
 
     async def put_version(self, namespace: str, version: str, turtle: str) -> str:
-        """TTL を置いて Blob パスを返す。"""
+        """TTL を置いて Blob パスを返す。**既にあれば上書きしない**(不変条件7)。
+
+        Raises:
+            BlobAlreadyExistsError: その版の TTL が既にあるとき。
+        """
         path = blob_path_for(self._prefix, namespace, version)
         blob = self._container.get_blob_client(path)
         async with _wrap_errors("Blob の書き込み"):
-            await blob.upload_blob(turtle.encode("utf-8"), overwrite=True)
+            try:
+                await blob.upload_blob(turtle.encode("utf-8"), overwrite=False)
+            except ResourceExistsError as exc:
+                raise BlobAlreadyExistsError(f"'{path}' は既にあります") from exc
+        return path
+
+    async def version_etag(self, namespace: str, version: str) -> str:
+        """置かれている版の ETag を返す。`replace_orphan_version` に渡す。"""
+        blob = self._container.get_blob_client(blob_path_for(self._prefix, namespace, version))
+        async with _wrap_errors("Blob の確認"):
+            return str((await blob.get_blob_properties()).etag)
+
+    async def replace_orphan_version(
+        self, namespace: str, version: str, turtle: str, *, etag: str
+    ) -> str:
+        """記録の無い版の TTL を書き直す。
+
+        **呼んでよいのは、`etag` を取った後で、PostgreSQL にその版の行が無いことを
+        確かめた場合だけである。** 前回の publish が Blob に書いた後で止まると、
+        誰も参照していない TTL が残る。これを書き直せないと、同じ番号の再試行が
+        二度と通らない。
+
+        `etag` を取った後に中身が変わっていれば書かず、`BlobStoreError` にする。
+        """
+        path = blob_path_for(self._prefix, namespace, version)
+        blob = self._container.get_blob_client(path)
+        async with _wrap_errors("Blob の書き直し"):
+            await blob.upload_blob(
+                turtle.encode("utf-8"),
+                overwrite=True,
+                etag=etag,
+                match_condition=MatchConditions.IfNotModified,
+            )
         return path
 
     async def put_manifest(self, namespace: str, manifest: dict[str, Any]) -> str:
@@ -166,11 +224,26 @@ class OntologyBlobStore:
             await blob.upload_blob(body, overwrite=True)
         return path
 
-    async def get_version(self, blob_path: str) -> str:
+    async def get_version(self, blob_path: str, *, content_hash: str | None = None) -> str:
+        """Blob の本文を返す。
+
+        Args:
+            content_hash: PostgreSQL に記録したハッシュ。**版の TTL を読むときは
+                必ず渡す**(`test_publish_numbers.py` が検査する)。省略するのは
+                マニフェストのように、ハッシュを記録していないものだけである。
+
+        Raises:
+            ContentMismatchError: 本文が `content_hash` と一致しないとき。
+        """
         blob = self._container.get_blob_client(blob_path)
         async with _wrap_errors("Blob の読み取り"):
             stream = await blob.download_blob()
-            return (await stream.readall()).decode("utf-8")
+            body: bytes = await stream.readall()
+        if content_hash is not None and hashlib.sha256(body).hexdigest() != content_hash:
+            raise ContentMismatchError(
+                f"'{blob_path}' の中身が、公開したときに記録したものと違います"
+            )
+        return body.decode("utf-8")
 
     async def list_versions(self, namespace: str | None = None) -> list[str]:
         """TTL の Blob パスを列挙する。"""

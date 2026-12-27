@@ -335,7 +335,7 @@ async def test_正本に到達できなければ関連項目は_null(
 
     original = blob_store.get_version
 
-    async def boom(path: str) -> str:
+    async def boom(path: str, *, content_hash: str | None = None) -> str:
         raise BlobStoreError("到達できません")
 
     object.__setattr__(blob_store, "get_version", boom)
@@ -366,7 +366,7 @@ async def test_正本に到達できなくても_DB_だけで測れる項目は�
 
     original = blob_store.get_version
 
-    async def boom(path: str) -> str:
+    async def boom(path: str, *, content_hash: str | None = None) -> str:
         raise BlobStoreError("到達できません")
 
     object.__setattr__(blob_store, "get_version", boom)
@@ -390,7 +390,7 @@ async def test_測れなかったときに一覧を返さない(
 
     original = blob_store.get_version
 
-    async def boom(path: str) -> str:
+    async def boom(path: str, *, content_hash: str | None = None) -> str:
         raise BlobStoreError("到達できません")
 
     object.__setattr__(blob_store, "get_version", boom)

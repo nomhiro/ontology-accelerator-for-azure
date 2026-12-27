@@ -31,6 +31,7 @@ from ontology_api.services.projection import (
     ShaclViolationError,
     UnknownNamespaceError,
     UnknownVersionError,
+    VersionNumberTakenError,
 )
 from ontology_core.blob import BlobStoreError
 from ontology_core.deprecation import DeprecationCheckError
@@ -178,6 +179,9 @@ async def publish_version(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except NamespaceNameError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except VersionNumberTakenError as exc:
+        # 番号が別の内容で使用済み。正本には何も書いていない。
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ConcurrentUpdateError as exc:
         # P1-13: 他の人が先に公開している。正本には何も書いていない
         # (検査は Blob への書き込みより前にある)。

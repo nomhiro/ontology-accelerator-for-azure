@@ -266,11 +266,11 @@ async def test_差分の計算に失敗しても承認は成功する(
     # 止めないこと」**であり、SHACL 検証や廃止の検査を落とすとそちらの
     # 経路(502 / 422)に入ってしまい、検証したいものが検証できない。
     # 呼び出し回数が変わったらこのコメントごと更新する。
-    async def flaky(path: str) -> str:
+    async def flaky(path: str, *, content_hash: str | None = None) -> str:
         calls["n"] += 1
         if calls["n"] >= 4:
             raise BlobStoreError("到達できません")
-        return await original(path)
+        return await original(path, content_hash=content_hash)
 
     await service.submit(namespace=_NS, version="2.0.0", actor=_STEWARD.object_id)
     object.__setattr__(blob_store, "get_version", flaky)

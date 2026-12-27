@@ -41,6 +41,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -57,7 +58,12 @@ from ontology_api.services.authorization import (
     NamespaceRetiredError,
     TwoPersonApprovalError,
 )
-from ontology_core.blob import BlobStoreError, OntologyBlobStore
+from ontology_core.blob import (
+    BlobAlreadyExistsError,
+    BlobStoreError,
+    ContentMismatchError,
+    OntologyBlobStore,
+)
 from ontology_core.competency import (
     CompetencyReport,
     QuestionFileError,
@@ -102,6 +108,7 @@ __all__ = [
     "ReconcileReport",
     "UnknownNamespaceError",
     "UnknownVersionError",
+    "VersionNumberTakenError",
 ]
 
 
@@ -228,6 +235,15 @@ class ConcurrentUpdateError(Exception):
     """
 
 
+class VersionNumberTakenError(Exception):
+    """指定した版番号が、別の内容で既に使われていることを表す。
+
+    公開済みの版は書き換えない(不変条件7)。**Blob へ書く前に見つける** —
+    後で PostgreSQL の一意制約に当たっても、入れ替わった Blob は戻らない。
+    呼び出し元は 409 に対応させる。
+    """
+
+
 class InvalidTransitionError(Exception):
     """現在の状態から許されない遷移を要求したことを表す(例: draft を approve)。"""
 
@@ -326,6 +342,12 @@ class ReconcileReport:
     datasets_created: list[str] = field(default_factory=list)
     versions_projected: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
+    # Blob の中身が、公開したときに記録したハッシュと違う版(`名前空間@版`)。
+    #
+    # **射影しない。** 公開した内容ではないものをエージェントに渡さないためで
+    # ある。再試行では直らない(Blob の以前のバージョンから戻す必要がある)
+    # ので、一時的な失敗が並ぶ `failures` とは欄を分ける。
+    content_mismatches: list[str] = field(default_factory=list)
     # 対応する名前空間が正本に無いデータセット。
     #
     # 名前空間の作成は「DB に flush → データセット作成 → コミット」の順に進むため、
@@ -416,6 +438,12 @@ class ReconcileReport:
     # ここが最後の回収経路である。
     retired_graphs_removed: list[str] = field(default_factory=list)
 
+    def note_mismatch(self, version: OntologyVersion) -> None:
+        """中身が記録と違う版を 1 度だけ載せる(射影と修復の両方で見つかる)。"""
+        label = f"{version.namespace}@{version.version}"
+        if label not in self.content_mismatches:
+            self.content_mismatches.append(label)
+
 
 def _next_version(previous: OntologyVersion | None) -> str:
     """次のバージョンを決める。
@@ -438,6 +466,19 @@ def _next_version(previous: OntologyVersion | None) -> str:
             "version を明示的に指定して publish してください。"
         )
     return f"{major}.{int(minor) + 1}.0"
+
+
+def _next_free_version(previous: OntologyVersion | None, used: Collection[str]) -> str:
+    """`_next_version` から始めて、使われていない番号まで minor を進める。
+
+    `previous` は最後に登録した版であって、最大の番号とは限らない(1.1.0 の後に
+    1.0.1 を登録できる)。そのまま 1 つ進めると、使用済みの番号に当たる。
+    """
+    candidate = _next_version(previous)
+    while candidate in used:
+        major, minor, _ = candidate.split(".")
+        candidate = f"{major}.{int(minor) + 1}.0"
+    return candidate
 
 
 class ProjectionService:
@@ -463,6 +504,10 @@ class ProjectionService:
         self._store = store
         self._base = graph_iri_base
         self._retain_superseded = retain_superseded
+
+    async def _read(self, version: OntologyVersion) -> str:
+        """版の TTL を正本から読む。公開したときの内容であることを照合する。"""
+        return await self._blob.get_version(version.blob_path, content_hash=version.content_hash)
 
     async def publish(
         self,
@@ -518,6 +563,7 @@ class ProjectionService:
 
         Raises:
             ConcurrentUpdateError: `base_version` が最新版と一致しないとき。
+            VersionNumberTakenError: 指定した番号が別の内容で使われているとき。
         """
         namespaces = NamespaceRepository(self._session)
         # **行ロックを取る**(ADR-0024 決定1)。**位置が本質** — 下の
@@ -588,7 +634,23 @@ class ProjectionService:
         else:
             edited_from, edited_from_recorded = None, False
 
-        resolved = version or _next_version(latest)
+        # ---- 番号を決める ----
+        #
+        # **Blob へ書く前に、使用済みでないことを確かめる。** 行ロックを持って
+        # いる間は、他の publish は割り込まない。接続が切れてロックが外れた場合に
+        # 備えて、下で書き直す前にもう一度調べる。
+        # 同じ内容の再送は、上の冪等判定で既に返している。
+        used = {v.version for v in await versions.list_for(namespace)}
+        if version is not None and version in used:
+            try:
+                hint = f"空いている次の番号は '{_next_free_version(latest, used)}' です。"
+            except AutoVersionError:
+                hint = "別の番号を指定してください。"
+            raise VersionNumberTakenError(
+                f"'{namespace}@{version}' は別の内容で公開済みです。"
+                f"公開した版は書き換えられません。{hint}"
+            )
+        resolved = version or _next_free_version(latest, used)
         graph_iri = version_graph_iri(self._base, namespace, resolved)
 
         # ---- 0. TTL の構文検証(P1-C2) ----
@@ -613,7 +675,23 @@ class ProjectionService:
         await asyncio.to_thread(validate_turtle, turtle)
 
         # ---- 1. 正本(Blob) ----
-        blob_path = await self._blob.put_version(namespace, resolved, turtle)
+        try:
+            blob_path = await self._blob.put_version(namespace, resolved, turtle)
+        except BlobAlreadyExistsError:
+            # 前回の publish が、Blob に書いた後で止まったものなら書き直す。
+            # **ETag を取ってから、行が無いことを引き直す。** 上で調べた後に行
+            # ロックが外れていれば、他の publish が登録しているかもしれない。
+            # 接続が切れていれば、この問い合わせが失敗して止まる。
+            etag = await self._blob.version_etag(namespace, resolved)
+            if await versions.get(namespace, resolved) is not None:
+                raise VersionNumberTakenError(
+                    f"'{namespace}@{resolved}' は、別の publish が先に登録しました。"
+                    "最新を取得してからやり直してください。"
+                ) from None
+            logger.warning("記録の無い TTL を書き直します: %s@%s", namespace, resolved)
+            blob_path = await self._blob.replace_orphan_version(
+                namespace, resolved, turtle, etag=etag
+            )
 
         # ---- 2. 正本(PostgreSQL) ----
         # 上の find_by_hash は check-then-insert であり、同一内容の同時投入では
@@ -896,7 +974,13 @@ class ProjectionService:
                 namespace,
             )
 
-    async def _project_named_graph(self, *, namespace: str, version: OntologyVersion) -> bool:
+    async def _project_named_graph(
+        self,
+        *,
+        namespace: str,
+        version: OntologyVersion,
+        report: ReconcileReport | None = None,
+    ) -> bool:
         """版の TTL を名前付きグラフへ射影する。成功したら True を返す。
 
         Blob からの読み取り失敗(`BlobStoreError`)も Fuseki への書き込み失敗
@@ -904,11 +988,15 @@ class ProjectionService:
         正本(PostgreSQL)に記録済みの値であり、Blob 側の一時的な障害で読めない
         ことがあっても、それは正本への書き込みそのものの失敗ではないため
         (不変条件3)。
+
+        `report` を渡すと、中身が記録と違った版をそこへ記録する(`reconcile` 用)。
         """
         try:
-            turtle = await self._blob.get_version(version.blob_path)
+            turtle = await self._read(version)
             await self._store.put_graph(version.graph_iri, turtle, dataset=dataset_name(namespace))
-        except (BlobStoreError, SparqlStoreError):
+        except (BlobStoreError, SparqlStoreError) as exc:
+            if report is not None and isinstance(exc, ContentMismatchError):
+                report.note_mismatch(version)
             logger.exception(
                 "名前空間 '%s' バージョン '%s' の名前付きグラフへの射影に失敗しました。"
                 "reconcile の回収対象として残ります",
@@ -918,12 +1006,20 @@ class ProjectionService:
             return False
         return True
 
-    async def _project_default_graph(self, *, namespace: str, version: OntologyVersion) -> bool:
+    async def _project_default_graph(
+        self,
+        *,
+        namespace: str,
+        version: OntologyVersion,
+        report: ReconcileReport | None = None,
+    ) -> bool:
         """版の TTL を既定グラフへ射影する(承認済み現行版のみ)。成功したら True。"""
         try:
-            turtle = await self._blob.get_version(version.blob_path)
+            turtle = await self._read(version)
             await self._store.put_default_graph(turtle, dataset=dataset_name(namespace))
-        except (BlobStoreError, SparqlStoreError):
+        except (BlobStoreError, SparqlStoreError) as exc:
+            if report is not None and isinstance(exc, ContentMismatchError):
+                report.note_mismatch(version)
             logger.exception(
                 "名前空間 '%s' バージョン '%s' の既定グラフへの射影に失敗しました。"
                 "reconcile の回収対象として残ります",
@@ -994,7 +1090,7 @@ class ProjectionService:
         current = await VersionRepository(self._session).get(namespace, version)
         if current is None:
             raise UnknownVersionError(f"'{namespace}@{version}' が見つかりません")
-        turtle = await self._blob.get_version(current.blob_path)
+        turtle = await self._read(current)
         # pyshacl は同期・CPU バウンドなので、TTL の構文検証(P1-C2)と同じく
         # 別スレッドへ逃がす。イベントループを塞ぐと他のリクエストが進めない。
         return await asyncio.to_thread(validate_turtle_with_shacl, turtle)
@@ -1096,7 +1192,7 @@ class ProjectionService:
             # 壊すことが検査を無効化する手段になる。
             raise CompetencyEvaluationError(str(exc)) from exc
 
-        turtle = await self._blob.get_version(current.blob_path)
+        turtle = await self._read(current)
         # rdflib の評価は同期・CPU バウンドなので別スレッドへ逃がす
         # (SHACL 検証と同じ理由)。
         try:
@@ -1126,8 +1222,8 @@ class ProjectionService:
         current = await VersionRepository(self._session).get(namespace, version)
         if current is None:
             raise UnknownVersionError(f"'{namespace}@{version}' が見つかりません")
-        turtle = await self._blob.get_version(current.blob_path)
-        base_turtle = None if base is None else await self._blob.get_version(base.blob_path)
+        turtle = await self._read(current)
+        base_turtle = None if base is None else await self._read(base)
         problems = await asyncio.to_thread(check_deprecation, turtle, base_turtle=base_turtle)
         problems.extend(await self._mapped_by_others(namespace=namespace, turtle=turtle))
         return problems
@@ -1202,8 +1298,8 @@ class ProjectionService:
             BlobStoreError: Blob へ到達できないとき。
         """
         del namespace  # 呼び出し側の可読性のために受け取るが、Blob パスで足りる
-        base_ttl = await self._blob.get_version(base.blob_path)
-        target_ttl = await self._blob.get_version(target.blob_path)
+        base_ttl = await self._read(base)
+        target_ttl = await self._read(target)
         return await asyncio.to_thread(diff_ontologies, base_ttl, target_ttl)
 
     async def _diff_summary_for_audit(
@@ -1310,7 +1406,8 @@ class ProjectionService:
         # 「制約を満たしている」と「確かめられなかった」を混同すると、
         # 壊れた定義を承認してしまう。
         shacl_report = await asyncio.to_thread(
-            validate_turtle_with_shacl, await self._blob.get_version(current.blob_path)
+            validate_turtle_with_shacl,
+            await self._read(current),
         )
         if not shacl_report.conforms:
             raise ShaclViolationError(
@@ -1585,7 +1682,7 @@ class ProjectionService:
             if version.namespace in retired_names:
                 continue
             try:
-                turtle = await self._blob.get_version(version.blob_path)
+                turtle = await self._read(version)
                 await self._store.put_graph(
                     version.graph_iri, turtle, dataset=dataset_name(version.namespace)
                 )
@@ -1595,6 +1692,9 @@ class ProjectionService:
                     )
                 await versions.mark_projected(version.namespace, version.version)
                 report.versions_projected.append(f"{version.namespace}@{version.version}")
+            except ContentMismatchError:
+                # 親の `BlobStoreError` より先に受ける。
+                report.note_mismatch(version)
             except (SparqlStoreError, BlobStoreError) as exc:
                 # Blob(get_version)・ストア(put_graph/put_default_graph)いずれの
                 # 失敗も専用の例外で来る契約になっているため、OSError 等を広く
@@ -1673,7 +1773,11 @@ class ProjectionService:
             by_iri = {v.graph_iri: v for v in ns_versions}
             for graph_iri in sorted(set(must_exist) - set(actual)):
                 report.missing_graphs.append(f"{ns.name}: {graph_iri} ({must_exist[graph_iri]})")
-                if await self._project_named_graph(namespace=ns.name, version=by_iri[graph_iri]):
+                if await self._project_named_graph(
+                    namespace=ns.name,
+                    version=by_iri[graph_iri],
+                    report=report,
+                ):
                     report.graphs_repaired.append(
                         f"{ns.name}: {graph_iri} ({must_exist[graph_iri]})"
                     )
@@ -1721,7 +1825,7 @@ class ProjectionService:
                         label = f"{ns.name}: 既定グラフが空 (approved {current_approved.version})"
                         report.missing_graphs.append(label)
                         if await self._project_default_graph(
-                            namespace=ns.name, version=current_approved
+                            namespace=ns.name, version=current_approved, report=report
                         ):
                             report.graphs_repaired.append(label)
                         else:

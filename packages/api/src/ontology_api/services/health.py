@@ -210,7 +210,9 @@ class HealthService:
             return frozenset(), 0
 
         try:
-            turtle = await self._blob.get_version(current.blob_path)
+            turtle = await self._blob.get_version(
+                current.blob_path, content_hash=current.content_hash
+            )
         except BlobStoreError as exc:
             logger.warning("名前空間 '%s' の正本の TTL を取得できません: %s", ns.name, exc)
             unavailable.append(

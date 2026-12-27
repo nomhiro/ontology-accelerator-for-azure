@@ -48,7 +48,7 @@ from ontology_core.deprecation import (
     TermLifecycle,
     term_lifecycle,
 )
-from ontology_core.models import NamespaceRole, OntologyVersionStatus, TermMapping
+from ontology_core.models import NamespaceRole, OntologyVersion, OntologyVersionStatus, TermMapping
 
 __all__ = ["MAX_TARGET_NAMESPACES", "resolve_target_lifecycles"]
 
@@ -151,7 +151,7 @@ async def resolve_target_lifecycles(
             continue
 
         try:
-            turtle = await blob.get_version(current)
+            turtle = await blob.get_version(current.blob_path, content_hash=current.content_hash)
             found = term_lifecycle(turtle, iris)
         except (BlobStoreError, DeprecationCheckError) as exc:
             # **「読めなかった」を「生きている」にしない。**
@@ -163,13 +163,13 @@ async def resolve_target_lifecycles(
     return result
 
 
-async def _current_approved(versions: VersionRepository, namespace: str) -> str | None:
-    """その名前空間の現行の承認済み版の Blob パス。無ければ `None`。
+async def _current_approved(versions: VersionRepository, namespace: str) -> OntologyVersion | None:
+    """その名前空間の現行の承認済み版。無ければ `None`。
 
     **`approved` だけを見る。** `in-review` の版で生死を判定すると、
     まだ承認されていない廃止を「廃止済み」として他の名前空間へ伝えてしまう。
     """
     for row in await versions.list_for(namespace):
         if row.status is OntologyVersionStatus.APPROVED:
-            return row.blob_path
+            return row
     return None
