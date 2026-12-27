@@ -110,7 +110,7 @@ async def _collect(
         )
 
     try:
-        turtle = await blob.get_version(current.blob_path)
+        turtle = await blob.get_version(current.blob_path, content_hash=current.content_hash)
     except BlobStoreError as exc:
         # **「読めなかった」を「形が無かった」にしない。**
         raise DivergenceUnavailableError(

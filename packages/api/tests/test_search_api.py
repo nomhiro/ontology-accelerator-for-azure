@@ -124,7 +124,7 @@ class _ReadFails(OntologyBlobStore):
     def __init__(self, inner: OntologyBlobStore) -> None:
         self._inner = inner
 
-    async def get_version(self, path: str) -> str:
+    async def get_version(self, path: str, *, content_hash: str | None = None) -> str:
         raise BlobStoreError("読めませんでした(試験)")
 
     def __getattr__(self, name: str) -> Any:

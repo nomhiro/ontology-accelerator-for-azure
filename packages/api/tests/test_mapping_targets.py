@@ -881,10 +881,10 @@ async def test_相手の正本が読めなくても項目は_null_にならな�
 
     original = blob_store.get_version
 
-    async def _fail_finance(path: str) -> str:
+    async def _fail_finance(path: str, *, content_hash: str | None = None) -> str:
         if _FINANCE in path:
             raise BlobStoreError("経理の Blob を読めません(テスト)")
-        return await original(path)
+        return await original(path, content_hash=content_hash)
 
     monkeypatch.setattr(blob_store, "get_version", _fail_finance)
     report = await _health(session, blob_store, principal=_BOTH)

@@ -3175,6 +3175,7 @@ AadAuthOperationCannotBePerformedWhenServerIsNotAccessible:
 | `P4-08` | v0.1.0 リリース | 低 | 未着手 |
 | `P4-09` | 公開文書の表現をリリース前にもう一度見直す | 低 | 未着手 |
 | `P4-43` | 手元の SPARQL 評価から外部へ通信しないようにする | 高 | **完了**（2026-12-27、ADR-0005 / ADR-0022 の補記） |
+| `P4-44` | 使用済みの版番号で publish しても、公開済みの TTL を書き換えない | 高 | **完了**（2026-12-27、ADR-0006 / ADR-0024 の補記） |
 
 `P4-03` の補足（**完了。2026-09-13**）: 設計は
 [ADR-0049](adr/0049-license-scanning-in-ci.md)（決定 6 件）。
