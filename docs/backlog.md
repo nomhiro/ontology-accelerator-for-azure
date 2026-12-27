@@ -3211,9 +3211,16 @@ AadAuthOperationCannotBePerformedWhenServerIsNotAccessible:
 **実データでガードが発火することを手で確かめた**（`MIT` を許諾リストから
 外すと 42 件・終了コード 1、戻すと 0）。テストは 1403 → **1441 件**。
 
-**確かめていないこと**: `pnpm licenses list` は `apps/web` で実行している
-（リポジトリのルートに `package.json` が無い）。**ワークスペースに 2 つ目の
-Node パッケージを足したときに拾えるかは確かめていない。**
+**P4-16 で確認したこと（2026-10-11）**: `apps/web` から実 pnpm CLI
+（9.15.9 / 10.28.0）を実行し、2つ目の `apps/worker` にだけ置いた依存が
+`pnpm licenses list` の結果に含まれることを隔離 workspace で確かめた。
+MIT は終了コード 0、GPL-3.0 と未知の表記は 1 となるケースを
+`packages/core/tests/test_license_check.py` で固定した。検査の非ゼロ終了時に
+JSON が返っていても成功扱いせず、終了コード 2 とする回帰テストと修正も加えた。
+Python job の paths-filter も `apps/*/package.json`、`pnpm-workspace.yaml`、
+`pnpm-lock.yaml` を監視し、2つ目の package の追加・workspace 構成・依存変更で
+ライセンス検査を起動する。実 pnpm テストに必要な Node/pnpm を pytest より先に
+準備する。契約は `packages/core/tests/test_ci_paths_filter.py` で確認する。
 
 ### `P4-09` 公開文書の表現をリリース前にもう一度見直す
 

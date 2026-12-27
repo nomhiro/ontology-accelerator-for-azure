@@ -17,6 +17,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -275,6 +278,82 @@ def test_python_only_を明示すれば_Node_を飛ばす(
     monkeypatch.setattr(script, "python_findings", lambda: [])
     assert script.main(["--python-only"]) == 0
     assert called == []
+
+
+@pytest.mark.parametrize(
+    ("raw_license", "verdict", "exit_code"),
+    [("MIT", "allowed", 0), ("GPL-3.0", "denied", 1), ("Internal-License-1.0", "unknown", 1)],
+)
+def test_pnpm_は2つ目のworkspace_packageの依存も検査する(
+    script: ModuleType, tmp_path: Path, raw_license: str, verdict: str, exit_code: int
+) -> None:
+    """実 pnpm が別 importer の依存も返し、そのライセンスを正しく判定する。"""
+    executable = shutil.which("pnpm")
+    assert executable is not None, "実 pnpm CLI が必要"
+
+    web = tmp_path / "apps" / "web"
+    worker = tmp_path / "apps" / "worker"
+    dependency = tmp_path / "fixtures" / "license-probe"
+    for directory in (web, worker, dependency):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    (tmp_path / "pnpm-workspace.yaml").write_text('packages:\n  - "apps/*"\n', encoding="utf-8")
+    (web / "package.json").write_text(
+        json.dumps({"name": "fixture-web", "version": "1.0.0", "private": True}),
+        encoding="utf-8",
+    )
+    (worker / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "fixture-worker",
+                "version": "1.0.0",
+                "private": True,
+                "dependencies": {"license-probe": "file:../../fixtures/license-probe"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (dependency / "package.json").write_text(
+        json.dumps({"name": "license-probe", "version": "1.0.0", "license": raw_license}),
+        encoding="utf-8",
+    )
+
+    install = subprocess.run(
+        [executable, "install", "--lockfile-only", "--ignore-scripts", "--offline"],
+        cwd=web,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    output = (install.stdout + install.stderr).decode("utf-8", errors="replace")
+    assert install.returncode == 0, output
+
+    findings = script.node_findings(tmp_path)
+    assert [(finding.name, finding.raw, finding.verdict) for finding in findings] == [
+        ("license-probe", raw_license, verdict)
+    ]
+    assert script.report(findings, show_all=False) == exit_code
+
+
+@pytest.mark.parametrize("failure", ["missing", "os-error", "nonzero"])
+def test_pnpm_の実行不能は終了コード2にする(
+    script: ModuleType, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    monkeypatch.setattr(script, "python_findings", lambda: [])
+    monkeypatch.setattr(script.shutil, "which", lambda _: None if failure == "missing" else "pnpm")
+
+    def run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if failure == "os-error":
+            raise OSError("fixture execution failure")
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout=b'{"MIT": [{"name": "license-probe"}]}',
+            stderr=b"fixture command failure",
+        )
+
+    monkeypatch.setattr(script.subprocess, "run", run)
+    assert script.main([]) == 2
 
 
 def test_ライセンス情報が無い配布物を_unknown_にする(

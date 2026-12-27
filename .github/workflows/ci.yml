@@ -75,10 +75,13 @@ jobs:
               # **`pnpm-lock.yaml` も含める** — Node の依存が増えたときに
               # ライセンスを検査しないと、この仕組みの意味が無い。
               - 'scripts/check-licenses.py'
+              # workspace の構成または apps 配下のどの package manifest の変更でも
+              # ライセンス検査を起動する(P4-16)。
+              - 'pnpm-workspace.yaml'
+              - 'apps/*/package.json'
               # Python job のテストは scripts/*.py を実際に読み込む。
               - 'scripts/**/*.py'
               - 'pnpm-lock.yaml'
-              - 'apps/web/package.json'
               # 統合テストと開発用エントリポイントが読む実行設定。
               - 'docker-compose.yml'
               - '.env.example'
@@ -225,12 +228,6 @@ jobs:
       - name: Fuseki を起動する
         run: docker compose up -d --build --wait fuseki
 
-      - name: テスト(単体 + integration)
-        env:
-          POSTGRES_PASSWORD: localdev
-          FUSEKI_ADMIN_PASSWORD: localdev
-        run: uv run pytest
-
       # 依存関係のライセンスを許諾リストと突き合わせる(`P4-03`、ADR-0049)。
       #
       # **`docs/third-party-licenses.md` が「CI では捕まえられない」と
@@ -257,6 +254,12 @@ jobs:
           cache: pnpm
       - name: Node の依存を入れる
         run: pnpm install --frozen-lockfile
+      # P4-16 の隔離 workspace テストも実 pnpm CLI を使う。
+      - name: テスト(単体 + integration)
+        env:
+          POSTGRES_PASSWORD: localdev
+          FUSEKI_ADMIN_PASSWORD: localdev
+        run: uv run pytest
       - name: 依存関係のライセンスを検査する
         run: uv run python scripts/check-licenses.py
 

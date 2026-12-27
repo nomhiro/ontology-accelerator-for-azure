@@ -38,6 +38,19 @@ def test_python_filter_covers_scripts_and_runtime_contract_inputs() -> None:
         assert f"'{path}'" in body, f"python filter に '{path}' が無い"
 
 
+def test_python_filter_covers_every_pnpm_workspace_manifest() -> None:
+    body = _filter_body("python")
+    for path in ("apps/*/package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml"):
+        assert f"'{path}'" in body, f"python filter に '{path}' が無い"
+
+
+def test_python_job_prepares_pnpm_before_running_real_cli_tests() -> None:
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+    python_job = workflow.split("\n  python:", 1)[1].split("\n  web:", 1)[0]
+    assert python_job.index("pnpm/action-setup@") < python_job.index("run: uv run pytest")
+    assert python_job.index("node-version: 22") < python_job.index("run: uv run pytest")
+
+
 def test_related_filters_retain_required_runtime_jobs() -> None:
     assert "'docker-compose.yml'" in _filter_body("containers")
     assert "'azure.yaml'" in _filter_body("infra")
