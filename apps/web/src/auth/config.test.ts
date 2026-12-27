@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { AUTH_NOT_CONFIGURED, buildAuthConfig, defaultScope } from "./config";
 
-const CLIENT_ID = "bb5008d3-cc5f-47ce-8dda-d4fae0273303";
+const CLIENT_ID = "11111111-1111-1111-1111-111111111111";
 const ORIGIN = "http://localhost:5173";
 
 describe("buildAuthConfig", () => {
@@ -65,10 +65,10 @@ describe("buildAuthConfig", () => {
 
   it("テナントを明示できる", () => {
     const config = buildAuthConfig(
-      { VITE_ENTRA_CLIENT_ID: CLIENT_ID, VITE_ENTRA_TENANT_ID: "e4ed36be-1111" },
+      { VITE_ENTRA_CLIENT_ID: CLIENT_ID, VITE_ENTRA_TENANT_ID: "22222222-1111" },
       ORIGIN,
     )!;
-    expect(config.auth.authority).toBe("https://login.microsoftonline.com/e4ed36be-1111");
+    expect(config.auth.authority).toBe("https://login.microsoftonline.com/22222222-1111");
   });
 
   it("スコープの既定は公開しているものである", () => {
