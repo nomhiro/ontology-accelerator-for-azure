@@ -5,3 +5,5 @@ packages:
 # esbuild はネイティブバイナリの配置にビルドスクリプトが必要なため明示的に許可する。
 onlyBuiltDependencies:
   - esbuild
+
+# P4-16 の確認用の1行(この変更はマージしない)
