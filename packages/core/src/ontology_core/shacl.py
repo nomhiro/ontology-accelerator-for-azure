@@ -55,6 +55,10 @@ from dataclasses import dataclass
 from functools import cache
 
 from pyshacl import validate as _pyshacl_validate
+from rdflib import RDF, SH, Graph, URIRef
+
+from ontology_core.local_sparql import external_clauses
+from ontology_core.sparql.guards import QueryRejectedError
 
 __all__ = ["ShaclReport", "ShaclValidationError", "validate_turtle_with_shacl"]
 
@@ -81,9 +85,13 @@ class ShaclReport:
     # 人が読める報告。pyshacl の出力をそのまま入れる(違反箇所と sh:message を含む)。
     shapes_report: str = ""
     data_report: str = ""
+    # この製品では評価しない書き方。空でなければ `conforms` は False。
+    unsupported: tuple[str, ...] = ()
 
     def messages(self) -> list[str]:
         """違反の要約を返す。API の応答に載せる用。"""
+        if self.unsupported:
+            return ["SHACL の shapes に、この製品では使えない書き方があります"]
         if not self.shapes_conform:
             # shapes が壊れていればデータ検証は実行していない。
             # 「データも違反している」とは言えない(確かめていない)。
@@ -113,14 +121,60 @@ def _shacl_shacl() -> str:
         ) from exc
 
 
-def _run(data: str, shapes: str, *, advanced: bool) -> tuple[bool, str]:
+# 評価しない機能(SHACL-AF、SHACL-JS、推論の指定)の入口になる述語と型。
+# **あれば拒否する。** 無視すると、書いた制約が効いていないのに「違反ゼロ」に見える。
+_REFUSED_PREDICATES = (SH.target, SH.rule, SH.expression, SH.js, SH.entailment)
+_REFUSED_TYPES = (SH.SPARQLFunction, SH.JSFunction, SH.SPARQLTargetType, SH.JSTargetType)
+
+# SHACL 本体の SPARQL 制約。形状や制約コンポーネントから、この述語で参照される。
+_SPARQL_LINKS = (SH.sparql, SH.validator, SH.nodeValidator, SH.propertyValidator)
+_SPARQL_TEXTS = (SH.select, SH.ask)
+
+
+def _short(term: URIRef) -> str:
+    return f"sh:{term.removeprefix(str(SH))}"
+
+
+def _parse(turtle: str) -> Graph:
+    """TTL を解析する。**pyshacl に文字列のまま渡さない。**
+
+    pyshacl は、`http:` や `file:` で始まる文字列を場所と解釈して読みに行く。
+    """
+    try:
+        return Graph().parse(data=turtle, format="turtle")
+    except Exception as exc:  # rdflib の Turtle パーサは例外の型が一定しない
+        raise ShaclValidationError(f"TTL を解析できません: {exc}") from exc
+
+
+def _unsupported_features(graph: Graph) -> tuple[str, ...]:
+    """評価しない書き方を列挙する。無ければ空。
+
+    通信を止めるのは `local_sparql` であり、ここではない。ここの役目は
+    **止めた結果を「適合」と報告しない**ことである。
+    """
+    found = {_short(p) for p in _REFUSED_PREDICATES if (None, p, None) in graph}
+    found |= {_short(t) for t in _REFUSED_TYPES if (None, RDF.type, t) in graph}
+
+    holders = {node for link in _SPARQL_LINKS for node in graph.objects(None, link)}
+    for holder in holders:
+        for text in _SPARQL_TEXTS:
+            for query in graph.objects(holder, text):
+                try:
+                    clauses = external_clauses(str(query))
+                except QueryRejectedError as exc:
+                    found.add(f"{_short(text)} を解析できません({exc})")
+                    continue
+                found |= {f"{_short(text)} の中の {name}" for name in clauses}
+    return tuple(sorted(found))
+
+
+def _run(data: Graph, shapes: Graph) -> tuple[bool, str]:
     try:
         conforms, _, text = _pyshacl_validate(
             data,
-            data_graph_format="turtle",
             shacl_graph=shapes,
-            shacl_graph_format="turtle",
-            advanced=advanced,
+            # SHACL-AF は使わない。`sh:sparql` は SHACL 本体なので、これでも効く。
+            advanced=False,
         )
     except Exception as exc:  # pyshacl は多様な例外を投げるためここで一本化する
         raise ShaclValidationError(f"SHACL 検証を実行できませんでした: {exc}") from exc
@@ -138,7 +192,8 @@ def validate_turtle_with_shacl(turtle: str) -> ShaclReport:
             ならない。** 「制約を満たしている」と「検証できなかった」を
             混同すると、壊れた定義を通してしまう。
     """
-    shapes_conform, shapes_report = _run(turtle, _shacl_shacl(), advanced=False)
+    graph = _parse(turtle)
+    shapes_conform, shapes_report = _run(graph, _parse(_shacl_shacl()))
     if not shapes_conform:
         # **段階 2 を実行しない。** shapes が壊れていると pyshacl は読み込み時
         # または実行時に例外を投げ、`ShaclValidationError`(= 検証できなかった)
@@ -151,9 +206,16 @@ def validate_turtle_with_shacl(turtle: str) -> ShaclReport:
             shapes_report=shapes_report,
         )
 
-    # 段階 2 は `advanced=True`(SPARQL ベースの制約や sh:sparql を有効にする)。
-    # 段階 1 は SHACL-SHACL 自身の定義に従うので既定のままにする。
-    data_conform, data_report = _run(turtle, turtle, advanced=True)
+    if unsupported := _unsupported_features(graph):
+        return ShaclReport(
+            conforms=False,
+            shapes_conform=False,
+            data_conform=False,
+            shapes_report="この製品では使えない書き方です: " + " / ".join(unsupported),
+            unsupported=unsupported,
+        )
+
+    data_conform, data_report = _run(graph, graph)
     return ShaclReport(
         conforms=data_conform,
         shapes_conform=True,
