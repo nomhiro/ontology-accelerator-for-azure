@@ -59,6 +59,13 @@ just check-licenses --list   # 判定した 288 件を全部並べる
 **見るもの**: Python(uv)と Node(pnpm)の**全依存**(推移的依存を含む。
 2026-09-13 時点で Python 83 件 + Node 205 件)。
 
+Node は `apps/web` から実行しても別の workspace package の依存を含みます。
+`P4-16` では pnpm 9.15.9 / 10.28.0 と隔離した2-package workspace で、
+2つ目だけに置いた依存の許諾・拒否・未知の判定を確認しました。fixture は
+ローカルの `file:` 依存を使い、製品の依存には追加しません。検証の詳細は
+[ADR-0049](adr/0049-license-scanning-in-ci.md#確認済みのワークスペース範囲p4-16)
+を参照してください。
+
 **見ないもの**(意図的。決定6):
 
 | 見ていないもの | 今どう扱っているか |

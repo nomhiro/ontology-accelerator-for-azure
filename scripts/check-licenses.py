@@ -345,6 +345,11 @@ def node_findings(root: Path) -> list[Finding]:
         )
     except OSError as exc:
         raise RuntimeError(f"pnpm を実行できませんでした: {exc}") from exc
+    if proc.returncode != 0:
+        detail = decode_output(proc.stderr or proc.stdout)[:300]
+        raise RuntimeError(
+            f"pnpm licenses list が終了コード {proc.returncode} で失敗しました: {detail}"
+        )
     body = decode_output(proc.stdout)
     if not body.strip():
         raise RuntimeError(

@@ -153,13 +153,27 @@ Apache-2.0 と両立するので `BSD` として許諾するが、**この検査
   同じジョブで検査するため(別ジョブにすると uv と pnpm の両方を 2 回
   用意することになる)
 
-### 確かめていないこと
+### 確認済みのワークスペース範囲(P4-16)
 
-- **`pnpm licenses list` がワークスペース全体を見るか。** 実測では
-  `apps/web` で実行して 205 件が返った(リポジトリのルートには
-  `package.json` が無く `ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND` になる)。
-  **ワークスペースに 2 つ目の Node パッケージを足したときに拾えるかは
-  確かめていない** — 足すときはここを見直すこと
+**`apps/web` 以外の workspace package の依存も集計することを実測した。**
+`apps/web` から実行する点は変えず、2つ目の package (`apps/worker`) のみに
+依存を置いた隔離 workspace を作って確認した。実際の pnpm CLI は
+`license-probe` を返した(2026-10-11、pnpm 9.15.9 / 10.28.0)。MIT は終了コード
+0、GPL-3.0 と未知の表記は 1 となるケースを
+`packages/core/tests/test_license_check.py` で回帰テストにした。外部レジストリへ
+アクセスせず、`file:` 依存と `--lockfile-only --ignore-scripts --offline` を使う。
+
+CI の Python job は `apps/*/package.json`、`pnpm-workspace.yaml`、
+`pnpm-lock.yaml` の変更で起動する。したがって新しい workspace package、
+workspace への追加、依存の lockfile 変更はいずれもライセンス検査の対象になる。
+これらの CI paths-filter 契約は `packages/core/tests/test_ci_paths_filter.py`
+でも固定している。実 pnpm を使う回帰テストのため、Python job では Node/pnpm の
+準備を pytest より前に行う。
+
+検査の実行不能については、pnpm が無い場合、起動時の `OSError`、コマンドの
+非ゼロ終了を終了コード 2 にする。非ゼロ終了時に JSON が返っていても判定結果と
+して採用しない。以前はこの場合だけ終了コードを見ずに JSON を採用していたため、
+修正前に成功扱いになることを回帰テストで確認してから修正した。
 
 ## 実測に基づく検査をどこに置いたか
 
@@ -169,6 +183,8 @@ Apache-2.0 と両立するので `BSD` として許諾するが、**この検査
 | **判定できないものが終了コード 1 になること** | 同上 |
 | **`pnpm` が無いときに 0 を返さないこと**(決定5) | 同上 |
 | **実物の依存が全部許諾済みであること** | 同上(`test_実物の依存が全部許諾済みである`) |
+| **2つ目の pnpm workspace package の依存も含むこと** | 同上(`test_pnpm_は2つ目のworkspace_packageの依存も検査する`) |
+| **全 workspace package の manifest と workspace/lockfile 変更で Python job が起動すること** | `packages/core/tests/test_ci_paths_filter.py` |
 | 許諾リストと拒否リストが重ならないこと | 同上 |
 | **実データでガードが発火すること** | 手で確認(`MIT` を許諾リストから外すと 42 件・終了コード 1) |
 
