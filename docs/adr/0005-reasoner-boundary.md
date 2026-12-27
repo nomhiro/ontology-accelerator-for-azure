@@ -194,3 +194,21 @@ OWL 2 EL に**含まれている**のに ELK が扱えない。逆に OWL 2 EL �
 **変えたのは報告の仕方である。** 「矛盾がない」ではなく「矛盾は検出されなかった」と
 言い、その結論が完全だったかを必ず併せて返す。詳細は
 [ADR-0021](0021-owl-reasoning-in-ci.md)。
+
+## 補記: SHACL の評価は外部へ通信せず、拡張の機能を使わない (2026-12-27、`P4-43`)
+
+SHACL の SPARQL 制約は API のプロセスの中(rdflib)で評価する。rdflib は、既定で
+`SERVICE` と `FROM <url>` の相手へ HTTP を出す。ストアの側で `SERVICE` を無効に
+した設定は、ここには効かない。次のように決めた。
+
+1. **評価器の側で止める**(`ontology_core.local_sparql`)。文字列を調べる入口の検査は、
+   `\uXXXX` で書いた語を見つけられないので、頼りにしない。
+2. pyshacl は `advanced=False` で呼ぶ。`sh:sparql` は SHACL 本体なので、これでも動く。
+   SHACL-AF(`sh:target`、`sh:rule`、`sh:expression`、`sh:SPARQLFunction` など)、
+   SHACL-JS(`sh:js`)、推論の指定(`sh:entailment`)は動かない。
+3. **評価しない書き方があれば、不適合にする。** 無視すると、書いた制約が効いていないのに
+   「違反ゼロ」に見える。解析できない SPARQL も同じに扱う。
+4. pyshacl には解析済みのグラフを渡す。文字列のまま渡すと、`http:` や `file:` で
+   始まるものを場所と解釈して読みに行く。
+
+形状から参照されない `sh:select`(文書としての問い合わせ例)は対象にしない。

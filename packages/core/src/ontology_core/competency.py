@@ -69,7 +69,9 @@ from typing import Any
 
 import yaml
 from rdflib import Dataset, URIRef
+from rdflib.plugins.sparql import prepareQuery
 
+from ontology_core.local_sparql import external_clauses, source_graphs
 from ontology_core.sparql.client import SparqlStore, SparqlStoreError
 from ontology_core.sparql.guards import QueryRejectedError, ensure_agent_safe_query
 
@@ -156,6 +158,8 @@ class QuestionAnswer:
     - `has_rows`: SELECT が 1 行以上返したか。ASK の応答なら `None`
     - `row_count`: 行数。**数えていないときは `None`**(`[]` ではなく `None`
       で「測っていない」を表すのは ADR-0020 / ADR-0021 と同じ扱い)
+    - `not_answered`: 答えを出せなかった理由。**あれば、ほかの値を見ずに
+      不合格にする**
 
     `row_count` を数えないのは意図的である。判定に必要なのは存在の有無だけ
     で、全行を materialize すると桁でコストが変わる(実測で 216,000 行の
@@ -165,6 +169,7 @@ class QuestionAnswer:
     boolean: bool | None = None
     has_rows: bool | None = None
     row_count: int | None = None
+    not_answered: str | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +225,20 @@ def content_hash(text: str) -> str:
     (`OntologyVersionRow`)。
     """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _refuse_service(sparql: str) -> None:
+    """構文木で `SERVICE` を探して拒否する。
+
+    `FROM` は拒否しない。手元の名前付きグラフを読む書き方として使えるため。
+    rdflib が解析できない問い合わせもここでは止めない(評価すると不合格になる)。
+    """
+    try:
+        clauses = external_clauses(sparql)
+    except QueryRejectedError:
+        return
+    if "SERVICE" in clauses:
+        raise QueryRejectedError("SERVICE 句は許可されていません")
 
 
 def load_questions(path: str | Path) -> list[CompetencyQuestion]:
@@ -291,8 +310,10 @@ def parse_questions(text: str, *, where: str = "質問集合") -> list[Competenc
         #
         # **`SERVICE` を弾くのはインメモリ評価では一層重要である。** rdflib も
         # `SERVICE` で外部へ HTTP を投げるため、承認経路が SSRF の入口になる。
+        # 止めるのは評価器の側(`local_sparql`)で、ここは早く知らせる役目を持つ。
         try:
             ensure_agent_safe_query(sparql, allow_service=False)
+            _refuse_service(sparql)
         except QueryRejectedError as exc:
             raise QuestionFileError(f"{where_item} (id={qid}): {exc}") from exc
         questions.append(
@@ -339,6 +360,9 @@ def _judge(question: CompetencyQuestion, answer: QuestionAnswer) -> QuestionResu
     「形が違う」として失敗させる**。ASK を書くつもりで SELECT を書いた等の
     間違いを、偶然の合否で隠さないため。
     """
+    if answer.not_answered is not None:
+        return QuestionResult(question, False, answer.not_answered)
+
     if question.expect is Expectation.ASK_TRUE:
         if answer.boolean is None:
             return QuestionResult(
@@ -424,7 +448,14 @@ def _evaluate_one(dataset: Dataset, question: CompetencyQuestion) -> QuestionAns
     `boolean` も `has_rows` も `None` である)。
     """
     try:
-        result = dataset.query(question.sparql)
+        query = prepareQuery(question.sparql, initNs=dict(dataset.namespaces()))
+        # **持っていないグラフの「0 行」を答えにしない。** rdflib は空として
+        # 扱うので、`expect: empty` や `NOT EXISTS` の質問が必ず合格してしまう。
+        missing = source_graphs(query) - {graph.identifier for graph in dataset.graphs()}
+        if missing:
+            names = ", ".join(sorted(str(iri) for iri in missing))
+            return QuestionAnswer(not_answered=f"FROM が指すグラフを持っていません: {names}")
+        result = dataset.query(query)
     except Exception:
         return QuestionAnswer()
 
