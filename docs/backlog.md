@@ -799,7 +799,7 @@ $ validate_manifest_json '{"schema":2,"namespace":"x","versions":[]}' ; echo $?
     (2) SQL識別子として運用者名を直接埋め込む経路（`GRANT ontology_owner TO
     "<運用者>"`）は `CURRENT_USER` を使う設計に変えて構造的に無くした
     (3) それでも `#` `@` `.` を含む名前を二重引用符で `CREATE ROLE` できることを
-    ローカルで実測確認した（`"nom40hiro21_...#EXT#@...onmicrosoft.com"`）。
+    ローカルで実測確認した（`"<name>_<domain>#EXT#@<tenant>.onmicrosoft.com"`）。
     実際のEntra側の `pgaadauth_create_principal` 呼び出し自体は Azure 実機での
     確認が必要（デプロイ時チェックリストに記載）
   - `AZURE_PRINCIPAL_ID` が azd から供給されるかは、Microsoft Learn の
@@ -827,8 +827,8 @@ $ validate_manifest_json '{"schema":2,"namespace":"x","versions":[]}' ; echo $?
     `pgaadauth_create_principal_with_oid` へのフォールバックを検討する
 - **Azure 実機の検証結果（2026-09-06、`rg-p1-privsep`。検証後 `azd down --purge`）**:
   ```
-  Entra 管理者   : nom40hiro21_..._outlook.onm (User, oid fa7120dd-...)
-  UAMI          : id-qlx37mkenwuwc (principalId d4c1e181-...)  ← 管理者に含まれない
+  Entra 管理者   : <ゲストの UPN の先頭 63 文字> (User, oid <省略>)
+  UAMI          : id-<suffix> (principalId <省略>)  ← 管理者に含まれない
   テーブル所有者 : alembic_version / audit_events / namespaces / ontology_versions
                   すべて ontology_owner
   アプリのロールの権限（has_table_privilege）:
@@ -3089,7 +3089,7 @@ Container Apps 環境 / Fuseki のコンテナアプリ。
 
 ```
 az group exists -g rg-oaa-p302          → false
-az keyvault list-deleted                → kv-vdagu5xtn6hlc は無い
+az keyvault list-deleted                → kv-<suffix> は無い
 az cognitiveservices account list-deleted → 空
 az resource list（接尾辞で検索）        → 空
 ```
@@ -3100,7 +3100,7 @@ az resource list（接尾辞で検索）        → 空
 
 ```
 AadAuthOperationCannotBePerformedWhenServerIsNotAccessible:
-  Server 'psql-vdagu5xtn6hlc' is not in an accessible state to perform a
+  Server 'psql-<suffix>' is not in an accessible state to perform a
   Microsoft Entra authentication principal operation.
 ```
 
