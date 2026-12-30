@@ -138,6 +138,13 @@ const FLOAT = {
   boxShadow: tokens.shadow8,
 } as const;
 
+const PICKER = {
+  minWidth: "0",
+  flexGrow: 1,
+  width: "100%",
+  maxWidth: "100%",
+} as const;
+
 const useStyles = makeStyles({
   page: {
     position: "relative",
@@ -172,9 +179,11 @@ const useStyles = makeStyles({
     padding: "12px 12px 12px 20px",
     [WIDE]: { flexWrap: "nowrap", flexGrow: 0, padding: "6px 10px 6px 20px" },
   },
-  account: { flexGrow: 0, padding: "6px 10px", [WIDE]: { flexShrink: 0, padding: "6px 10px" } },
-  picker: { minWidth: "0", flexGrow: 1, width: "100%", maxWidth: "100%", [WIDE]: { width: "15rem" } },
-  version: { minWidth: "0", flexGrow: 1, width: "100%", maxWidth: "100%", [WIDE]: { width: "12rem" } },
+  account: { flexGrow: 0, whiteSpace: "nowrap", padding: "6px 10px", [WIDE]: { flexShrink: 0, padding: "6px 10px" } },
+  // 縮んだときに 2 行に折り返すと、帯が伸びて下のカードに重なる。
+  picked: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  picker: { ...PICKER, [WIDE]: { width: "15rem" } },
+  version: { ...PICKER, [WIDE]: { width: "12rem" } },
   brand: { flexShrink: 0, whiteSpace: "nowrap", fontWeight: tokens.fontWeightBold, marginRight: tokens.spacingHorizontalS },
   map: {
     position: "relative",
@@ -320,7 +329,10 @@ export function App({ dark }: { readonly dark: boolean }) {
   const [content, setContent] = useState<{ key: string; results: SparqlResults; totalRows: number | undefined } | null>(null);
   /** 地図を取れなかった版。ほかの操作の成否とは別に持つ。 */
   const [mapFailure, setMapFailure] = useState<string | null>(null);
-  const [mapAttempt, setMapAttempt] = useState(0);
+  /** 差分と記録を取れなかった版。 */
+  const [reviewFailure, setReviewFailure] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const [selectedTerm, setSelectedTerm] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<ApiError | Error | null>(null);
@@ -458,13 +470,21 @@ export function App({ dark }: { readonly dark: boolean }) {
     if (versionKey === null) {
       return;
     }
+    setReviewFailure(null);
     return load(async (current) => {
-      const next = await fetchReview(client, versionKey);
-      if (current()) {
-        setReview(next);
+      try {
+        const next = await fetchReview(client, versionKey);
+        if (current()) {
+          setReview(next);
+        }
+      } catch (cause: unknown) {
+        if (current()) {
+          setReviewFailure(versionKey);
+        }
+        throw cause;
       }
     });
-  }, [client, load, versionKey]);
+  }, [client, load, versionKey, attempt]);
 
   // 地図は**射影されている版だけ**引く(ADR-0044 決定5)。
   const graphIri = version !== null && isProjected(version.status) ? version.graph_iri : null;
@@ -492,7 +512,7 @@ export function App({ dark }: { readonly dark: boolean }) {
         throw cause;
       }
     });
-  }, [client, load, versionKey, graphIri, mapAttempt]);
+  }, [client, load, versionKey, graphIri, attempt]);
 
   const act = useCallback(
     (action: ActionName, reason: string) => {
@@ -621,6 +641,7 @@ export function App({ dark }: { readonly dark: boolean }) {
                 appearance="filled-darker"
                 aria-label="名前空間"
                 value={namespace === null ? "" : `${namespace.display_name} (${namespace.name})`}
+                button={{ children: <span className={styles.picked}>{namespace === null ? "" : `${namespace.display_name} (${namespace.name})`}</span> }}
                 selectedOptions={selectedNamespace ? [selectedNamespace] : []}
                 onOptionSelect={(_, data) => setSelectedNamespace(data.optionValue ?? null)}
               >
@@ -635,6 +656,7 @@ export function App({ dark }: { readonly dark: boolean }) {
                 appearance="filled-darker"
                 aria-label="版"
                 value={version === null ? "" : `${version.version} ${statusLabel(version.status)}`}
+                button={{ children: <span className={styles.picked}>{version === null ? "" : `${version.version} ${statusLabel(version.status)}`}</span> }}
                 selectedOptions={selectedVersion ? [selectedVersion] : []}
                 onOptionSelect={(_, data) => setSelectedVersion(data.optionValue ?? null)}
               >
@@ -669,7 +691,7 @@ export function App({ dark }: { readonly dark: boolean }) {
         {error !== null && (
           <MessageBar ref={errorBar} tabIndex={-1} intent="error" layout="multiline">
             <MessageBarBody>
-              <MessageBarTitle>{error instanceof ApiError ? `受け付けられませんでした (HTTP ${error.status})` : "失敗しました"}</MessageBarTitle>
+              <MessageBarTitle>{error instanceof ApiError ? `${error.status >= 500 ? "サーバーで失敗しました" : "受け付けられませんでした"} (HTTP ${error.status})` : "失敗しました"}</MessageBarTitle>
               <Prose>{error instanceof ApiError ? `${error.remedy} ${error.detail}` : error.message}</Prose>
               {error instanceof ApiError && error.status === 401 && AUTH_CONFIG !== null && ready && (
                 <div className={styles.retry}>
@@ -702,7 +724,13 @@ export function App({ dark }: { readonly dark: boolean }) {
         ) : namespace !== null && !busy && versions.length === 0 && error === null ? (
           <Title2 as="h1">この名前空間には、まだ版がありません</Title2>
         ) : version === null || reviewed === null || shownReview === null ? (
-          error === null && <Spinner label="版を読み込んでいます" />
+          reviewFailure !== null && reviewFailure === versionKey ? (
+            <Button className={styles.retry} shape="circular" onClick={retry}>
+              もう一度取得する
+            </Button>
+          ) : (
+            error === null && <Spinner label="版を読み込んでいます" />
+          )
         ) : (
           <>
             {term !== null && map !== null && (
@@ -796,8 +824,11 @@ export function App({ dark }: { readonly dark: boolean }) {
                 ? "旧版は、設定によって外されています。"
                 : "載せる処理が、まだ終わっていないことがあります。"}
             </MapMessage>
+          ) : reviewFailure === versionKey ? (
+            // 差分が無いまま描くと、変更された用語に印が付かず「変更なし」に見える。
+            <MapMessage>差分を取得できなかったため、地図を描いていません。</MapMessage>
           ) : mapFailure === versionKey ? (
-            <MapMessage action={<Button shape="circular" onClick={() => setMapAttempt((n) => n + 1)}>もう一度取得する</Button>}>
+            <MapMessage action={<Button shape="circular" onClick={retry}>もう一度取得する</Button>}>
               地図の中身を取得できませんでした。
             </MapMessage>
           ) : (
