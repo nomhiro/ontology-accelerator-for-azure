@@ -1,19 +1,7 @@
 /**
  * Core API への呼び出し(ADR-0044 決定9)。
  *
- * # トークンをメモリにしか持たない
- *
- * `localStorage` に書かない。**XSS で持ち出されるため**である。画面を
- * 再読み込みしたら貼り直す — 不便だが、**トークンが永続化される不便さの
- * ほうが高い**。
- *
- * `AUTH_MODE=disabled`(ローカル開発)ではトークンが要らない。
- *
- * # MSAL を入れていない
- *
- * SPA のリダイレクト URI はアプリ登録の変更を伴い、**デプロイ窓なしに
- * 検証できない**(ADR-0044 決定9)。「書いたが動かしていない認証」を
- * 残さない。`P2A-20` として記録してある。
+ * トークンの取得と保管は MSAL が行う(ADR-0045)。ここは渡された物を付けるだけ。
  *
  * # 401 を黙って空にしない
  *
@@ -43,9 +31,8 @@ export class ApiError extends Error {
     switch (this.status) {
       case 401:
         return (
-          "トークンが無いか期限切れです。`az account get-access-token --scope " +
-          '"api://<appId>/.default" --query accessToken -o tsv` で取得して貼り直してください' +
-          "(ローカル開発で `AUTH_MODE=disabled` ならトークンは要りません)。"
+          "サインインしていないか、期限が切れています。サインインし直してください" +
+          "(ローカル開発で `AUTH_MODE=disabled` ならサインインは要りません)。"
         );
       case 403:
         return (
@@ -55,7 +42,11 @@ export class ApiError extends Error {
       case 404:
         return "対象が見つかりません。名前空間名と版を確認してください。";
       case 409:
-        return "状態が競合しています。画面を再読み込みして最新の状態を確認してください。";
+        // 四眼原則で断られたときも 409 が返る。**再読み込みでは解決しない。**
+        return (
+          "いまの状態では、この操作ができません。自分が公開した版なら、別の人が承認します。" +
+          "ほかの人が先に操作していたら、画面を再読み込みしてください。"
+        );
       case 413:
         return "対象が大きすぎます。範囲を絞ってください。";
       case 422:
@@ -72,6 +63,13 @@ export interface ClientOptions {
   readonly baseUrl?: string;
   /** `null` ならトークンを送らない(`AUTH_MODE=disabled` 用)。 */
   readonly token?: string | null;
+  /**
+   * 401 を受けたときに、トークンを取り直す。取れなければ `null`。
+   *
+   * アクセストークンは 1 時間ほどで切れる。取り直さないと、理由を書いている
+   * 間に切れて、書いた物ごと失う。
+   */
+  readonly refreshToken?: () => Promise<string | null>;
   /** テストから差し替える。 */
   readonly fetchImpl?: typeof fetch;
 }
@@ -84,18 +82,26 @@ export interface ClientOptions {
  */
 export class ApiClient {
   private readonly baseUrl: string;
-  private readonly token: string | null;
+  /** 取り直したときだけ入れ替わる。**同じ主体の、新しい期限の物である。** */
+  private token: string | null;
+  private readonly refreshToken: (() => Promise<string | null>) | undefined;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: ClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/u, "");
     this.token = options.token ?? null;
+    this.refreshToken = options.refreshToken;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
   /** トークンを差し替えた新しいクライアントを返す(**状態を持たせない**)。 */
   withToken(token: string | null): ApiClient {
-    return new ApiClient({ baseUrl: this.baseUrl, token, fetchImpl: this.fetchImpl });
+    return new ApiClient({
+      baseUrl: this.baseUrl,
+      token,
+      refreshToken: this.refreshToken,
+      fetchImpl: this.fetchImpl,
+    });
   }
 
   get hasToken(): boolean {
@@ -126,19 +132,31 @@ export class ApiClient {
       }
     }
 
-    const headers: Record<string, string> = {};
-    if (this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`;
-    }
-    if (options.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-    }
+    const send = (): Promise<Response> => {
+      const headers: Record<string, string> = {};
+      if (this.token) {
+        headers["Authorization"] = `Bearer ${this.token}`;
+      }
+      if (options.body !== undefined) {
+        headers["Content-Type"] = "application/json";
+      }
+      return this.fetchImpl(url.toString(), {
+        method,
+        headers,
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      });
+    };
 
-    const response = await this.fetchImpl(url.toString(), {
-      method,
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    });
+    let response = await send();
+    // 401 は処理の前に断られているので、POST を送り直しても二重に実行されない。
+    // **取り直すのは 1 度だけ。** 新しいトークンでも 401 なら、そのまま伝える。
+    if (response.status === 401 && this.refreshToken) {
+      const fresh = await this.refreshToken();
+      if (fresh !== null) {
+        this.token = fresh;
+        response = await send();
+      }
+    }
 
     if (!response.ok) {
       throw new ApiError(response.status, await readDetail(response), path);

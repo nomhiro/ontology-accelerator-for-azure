@@ -12,109 +12,122 @@
 import {
   Body1,
   Button,
-  Card,
-  CardHeader,
   MessageBar,
   MessageBarBody,
   MessageBarTitle,
-  Subtitle1,
+  Popover,
+  PopoverSurface,
+  PopoverTrigger,
+  Text,
+  Title2,
   makeStyles,
   tokens,
 } from "@fluentui/react-components";
 
+import { Prose } from "../prose";
 import { AUTH_NOT_CONFIGURED } from "./config";
 import type { AccountLike, TokenOutcome } from "./session";
 
 const useStyles = makeStyles({
-  row: {
+  account: {
     display: "flex",
-    flexWrap: "wrap",
-    columnGap: tokens.spacingHorizontalM,
-    rowGap: tokens.spacingVerticalS,
     alignItems: "center",
+    columnGap: tokens.spacingHorizontalS,
+    minWidth: 0,
   },
-  muted: {
-    color: tokens.colorNeutralForeground3,
+  name: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    maxWidth: "14rem",
   },
+  stack: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    rowGap: tokens.spacingVerticalL,
+  },
+  popover: { maxWidth: "24rem" },
+  muted: { color: tokens.colorNeutralForeground3 },
 });
 
-export interface SignInBarProps {
+export interface AccountMenuProps {
   /** 認証が設定されているか(`VITE_ENTRA_CLIENT_ID`)。 */
   readonly configured: boolean;
   readonly account: AccountLike | null;
-  readonly outcome: TokenOutcome | null;
-  readonly onSignIn: () => void;
   readonly onSignOut: () => void;
   readonly busy: boolean;
 }
 
-export function SignInBar({
-  configured,
-  account,
-  outcome,
-  onSignIn,
-  onSignOut,
-  busy,
-}: SignInBarProps) {
+/** 右上に置く、いまの主体の表示。 */
+export function AccountMenu({ configured, account, onSignOut, busy }: AccountMenuProps) {
   const styles = useStyles();
-
   if (!configured) {
     // **設定が無ければサインインのボタンを出さない**(ADR-0045 決定9)。
     // 出すと、押したときに設定の誤りに見えないエラーになる。
     return (
-      <MessageBar intent="info">
-        <MessageBarBody>
-          <MessageBarTitle>認証は設定されていません</MessageBarTitle>
-          {AUTH_NOT_CONFIGURED}
-        </MessageBarBody>
-      </MessageBar>
+      <Popover withArrow>
+        <PopoverTrigger disableButtonEnhancement>
+          <Button appearance="subtle" shape="circular">
+            認証なしで動作中
+          </Button>
+        </PopoverTrigger>
+        <PopoverSurface className={styles.popover} aria-label="認証の設定">
+          <Body1>
+            <Prose>{AUTH_NOT_CONFIGURED}</Prose>
+          </Body1>
+        </PopoverSurface>
+      </Popover>
     );
   }
-
+  if (account === null) {
+    return <Text className={styles.muted}>サインインしていません</Text>;
+  }
   return (
-    <Card>
-      <CardHeader header={<Subtitle1>サインイン</Subtitle1>} />
-      <div className={styles.row}>
-        {account === null ? (
-          <>
-            <Button appearance="primary" onClick={onSignIn} disabled={busy}>
-              サインイン
-            </Button>
-            <Body1 className={styles.muted}>
-              Microsoft Entra ID で認証します(認可コードフロー + PKCE)。
-              **押すとページが離れます。**
-            </Body1>
-          </>
-        ) : (
-          <>
-            <Body1>
-              {account.name ?? account.username}(<code>{account.username}</code>)
-            </Body1>
-            <Button onClick={onSignOut} disabled={busy}>
-              サインアウト
-            </Button>
-          </>
-        )}
-      </div>
+    <div className={styles.account}>
+      <Text className={styles.name} title={account.username}>
+        {account.name ?? account.username}
+      </Text>
+      <Button appearance="subtle" shape="circular" onClick={onSignOut} disabled={busy}>
+        サインアウト
+      </Button>
+    </div>
+  );
+}
 
+export interface SignInPromptProps {
+  readonly outcome: TokenOutcome | null;
+  readonly onSignIn: () => void;
+  readonly busy: boolean;
+}
+
+/** トークンがまだ無いときに、カードの中へ出す案内。 */
+export function SignInPrompt({ outcome, onSignIn, busy }: SignInPromptProps) {
+  const styles = useStyles();
+  return (
+    <div className={styles.stack}>
+      <Title2 as="h1">サインインして、版をレビューする</Title2>
+      <Body1>Microsoft Entra ID で認証します。押すと、認証のページへ移動します。</Body1>
+      <Button appearance="primary" shape="circular" size="large" onClick={onSignIn} disabled={busy}>
+        サインイン
+      </Button>
       {outcome?.kind === "interaction-required" && (
         // **失敗と混ぜない。** サインインし直せば解決する。
-        <MessageBar intent="warning">
+        <MessageBar intent="warning" layout="multiline">
           <MessageBarBody>
             <MessageBarTitle>サインインが必要です</MessageBarTitle>
-            {outcome.message}
+            <Prose>{outcome.message}</Prose>
           </MessageBarBody>
         </MessageBar>
       )}
-
       {outcome?.kind === "failed" && (
-        <MessageBar intent="error">
+        <MessageBar intent="error" layout="multiline">
           <MessageBarBody>
             <MessageBarTitle>トークンを取得できませんでした</MessageBarTitle>
             {outcome.message}
           </MessageBarBody>
         </MessageBar>
       )}
-    </Card>
+    </div>
   );
 }

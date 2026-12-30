@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi import HTTPException, Response
@@ -129,10 +129,11 @@ async def _run(
     store: SparqlStore,
     principal: Principal = _AGENT,
     query: str = "SELECT ?s WHERE { ?s ?p ?o }",
+    purpose: Literal["context", "review"] = "context",
 ) -> dict[str, Any]:
     result = await run_query(
         namespace=_NS,
-        payload=SparqlQueryRequest(query=query),
+        payload=SparqlQueryRequest(query=query, purpose=purpose),
         principal=principal,
         session=session,
         settings=settings,
@@ -178,6 +179,51 @@ async def test_用語の集約が更新される(session: AsyncSession, settings
     terms = await list_term_access(namespace=_NS, principal=_ANALYST, session=session)
     assert {t.term_iri for t in terms} == {_BASE + "Product", _BASE + "Customer"}
     assert all(t.access_count == 2 for t in terms), "2 回参照したので 2 になる"
+
+
+@pytest.mark.integration
+async def test_レビュー画面の問い合わせは参照回数に数えない(
+    session: AsyncSession, settings: Settings
+) -> None:
+    """**イベントは残し、集約だけを増やさない**(ADR-0018 決定4・補記2)。
+
+    人が図を 1 回開くだけで全用語が「参照あり」になると、使われていない用語を
+    探す指標が意味を失う。`term_access` は消す口が無いので、戻せない。
+    """
+    await _setup(session)
+    store = _Store(results=[_BASE + "Product"])
+    await _run(session, settings, store=store)
+    await _run(session, settings, store=store, purpose="review")
+
+    page = await query_access_log(namespace=_NS, principal=_OWNER, session=session)
+    assert [e.returned_term_count for e in page.events] == [1, 1]
+    terms = await AccessRepository(session).list_term_access(_NS)
+    assert [(t.term_iri, t.access_count) for t in terms] == [(_BASE + "Product", 1)]
+
+
+@pytest.mark.integration
+async def test_CONSTRUCT_でもレビューの問い合わせは数えない(
+    session: AsyncSession, settings: Settings
+) -> None:
+    class _Rdf(_Store):
+        async def construct(self, sparql: str, *, dataset: str) -> str:
+            return f"<{_BASE}A> <{_BASE}p> <{_BASE}B> ."
+
+    await _setup(session)
+    for purpose, counted in (("review", 0), ("context", 3)):
+        await run_query(
+            namespace=_NS,
+            payload=SparqlQueryRequest.model_validate(
+                {"query": "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }", "purpose": purpose}
+            ),
+            principal=_AGENT,
+            session=session,
+            settings=settings,
+            store=_Rdf(),
+            response=Response(),
+        )
+        await session.commit()
+        assert len(await AccessRepository(session).list_term_access(_NS)) == counted
 
 
 @pytest.mark.integration
@@ -248,7 +294,7 @@ async def test_記録に失敗してもクエリは成功する(session: AsyncSe
 
     original = access_module.AccessRepository.record
 
-    async def boom(self: AccessRepository, record: object) -> None:
+    async def boom(self: AccessRepository, record: object, *, count_terms: bool = True) -> None:
         raise RuntimeError("記録できません")
 
     access_module.AccessRepository.record = boom  # type: ignore[method-assign]

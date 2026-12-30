@@ -21,6 +21,7 @@ TS 側を直す必要があることが分かる。
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -160,3 +161,44 @@ def test_TS_側の宣言とこのテストの鍵が一致している() -> None:
         f"TS のみ: {sorted(declared - WEB_DIFF_KEYS)} / "
         f"こちらのみ: {sorted(WEB_DIFF_KEYS - declared)}"
     )
+
+
+_WEB_CALL = re.compile(r"client\s*\.(get|post)(?:<[^;]*?>)?\(\s*[`\"]([^`\"]+)[`\"]")
+
+
+def test_画面が呼ぶ_API_が実在する() -> None:
+    """**パスだけでなくメソッドまで合っていること。**
+
+    地図のタブは `/sparql` を GET で呼んでいたが、API は POST しか受けない。
+    405 になり、**図は一度も描けていなかった**。型検査も純粋関数のテストも
+    通っていたので、誰も気づけなかった。
+    """
+    from ontology_api.main import app
+
+    source = Path(__file__).resolve().parents[3] / "apps/web/src/App.tsx"
+    if not source.exists():  # pragma: no cover - リポジトリ内では必ずある
+        pytest.skip("apps/web が無い")
+    calls = _WEB_CALL.findall(source.read_text(encoding="utf-8"))
+    assert len(calls) >= 5, f"App.tsx の呼び出しを読み取れていない: {calls}"
+
+    # `/namespaces/{namespace}/versions/{version}/approve` を正規表現にする。
+    routes = [
+        (method, re.compile(re.sub(r"\{[^}]+\}", "[^/]+", path) + r"\Z"))
+        for path, operations in app.openapi()["paths"].items()
+        for method in operations
+    ]
+    actions = ("submit", "approve", "reject")
+    missing = [
+        f"{method.upper()} {path}"
+        for method, template in calls
+        for path in (
+            [template.replace("${action}", action) for action in actions]
+            if "${action}" in template
+            else [template]
+        )
+        if not any(
+            method == known and pattern.match(re.sub(r"\$\{[^}]+\}", "x", path))
+            for known, pattern in routes
+        )
+    ]
+    assert not missing, f"API に無い呼び出し: {missing}"

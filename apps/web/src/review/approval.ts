@@ -13,8 +13,10 @@
  *
  * 画面は自分の主体 ID を確実には知らない(`AUTH_MODE=disabled` では
  * トークンが無い)。そのとき**「承認できる」と言ってはいけない** —
- * 押すと 422 になることがある。**分からないと言う。**
+ * 押すと断られることがある。**分からないと言う。**
  */
+
+import { statusLabel } from "./status";
 
 /** 版の状態(`OntologyVersionStatus` と同じ値)。 */
 export type VersionStatus = "draft" | "in-review" | "approved" | "superseded" | "rejected";
@@ -55,8 +57,8 @@ export interface ApprovalContext {
 
 /** 四眼原則を確かめられないときの注意文。 */
 export const UNKNOWN_PRINCIPAL_NOTE =
-  "ログイン中の主体が分からないため、四眼原則(自分が公開した版は自分では承認できない)を" +
-  "画面では確かめられません。**押すと 422 で拒否されることがあります。**";
+  "サインイン中の人が分からないため、自分が公開した版かどうかを画面では確かめられません。" +
+  "**自分が公開した版なら、承認は断られます**(四眼原則)。その場合は、別の人が承認します。";
 
 /**
  * その版に対して行える操作を返す。
@@ -82,7 +84,7 @@ function submitAvailability(version: VersionForReview): ActionAvailability {
   return {
     action: "submit",
     enabled: false,
-    reason: `提出できるのは draft の版だけです(この版は ${version.status})。`,
+    reason: `レビューに出せるのは、下書きの版だけです(この版は${statusLabel(version.status)})。`,
   };
 }
 
@@ -96,8 +98,8 @@ function approveAvailability(
       enabled: false,
       reason:
         version.status === "draft"
-          ? "まだ提出されていません。先に submit してレビューへ回してください。"
-          : `承認できるのは in-review の版だけです(この版は ${version.status})。`,
+          ? "まだレビューに出されていません。先に「レビューに出す」を押してください。"
+          : `承認できるのは、レビュー中の版だけです(この版は${statusLabel(version.status)})。`,
     };
   }
   if (!context.requireTwoPersonApproval) {
@@ -112,7 +114,7 @@ function approveAvailability(
       action: "approve",
       enabled: false,
       reason:
-        "**あなたが公開した版です。** 四眼原則により、別の主体が承認します" +
+        "**あなたが公開した版です。** 四眼原則により、別の人が承認します" +
         "(platform-admin でも飛び越えられません)。",
     };
   }
@@ -126,7 +128,7 @@ function rejectAvailability(version: VersionForReview): ActionAvailability {
   return {
     action: "reject",
     enabled: false,
-    reason: `却下できるのは in-review の版だけです(この版は ${version.status})。`,
+    reason: `却下できるのは、レビュー中の版だけです(この版は${statusLabel(version.status)})。`,
   };
 }
 

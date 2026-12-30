@@ -86,21 +86,22 @@ describe("availableActions", () => {
   });
 
   it("主体が分からないときは「できる」と言い切らない", () => {
-    // **押すと 422 になることがある。** 画面が確かめられないことを伝える。
+    // **押すと断られることがある。** 画面が確かめられないことを伝える。
     const approve = find(
       availableActions(version("in-review", ME), context({ principalId: null })),
       "approve",
     );
     expect(approve.enabled).toBe(true);
     expect(approve.reason).toBe(UNKNOWN_PRINCIPAL_NOTE);
-    expect(approve.reason).toContain("422");
+    // 断られたときの対処は、再読み込みではなく別の人が承認すること。
+    expect(approve.reason).toContain("別の人が承認");
   });
 
   it("draft は提出できるが承認できない", () => {
     const actions = availableActions(version("draft"), context());
     expect(find(actions, "submit").enabled).toBe(true);
     expect(find(actions, "approve").enabled).toBe(false);
-    expect(find(actions, "approve").reason).toContain("submit");
+    expect(find(actions, "approve").reason).toContain("レビューに出す");
   });
 
   it("approved を再提出できない", () => {
