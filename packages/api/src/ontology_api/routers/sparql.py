@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field
@@ -90,6 +90,13 @@ class SparqlQueryRequest(BaseModel):
         max_length=100_000,
         examples=["SELECT ?class WHERE { ?class a owl:Class } LIMIT 20"],
     )
+    purpose: Literal["context", "review"] = Field(
+        default="context",
+        description=(
+            "何のために引くか。`review` は、人がレビュー画面で版を眺めるときに指定する。"
+            "アクセスログには残るが、用語の参照回数には数えない(ADR-0018 補記2)"
+        ),
+    )
 
 
 async def deprecated_terms_in_dataset(store: SparqlStore, *, namespace: str) -> frozenset[str]:
@@ -128,6 +135,7 @@ async def _record_access(
     query: str,
     results: dict[str, Any] | None = None,
     rdf: RdfResult | None = None,
+    count_terms: bool = True,
 ) -> None:
     """アクセスログを記録する(`P2B-05`、ADR-0018)。
 
@@ -140,6 +148,9 @@ async def _record_access(
 
     **「記録できなかった」を黙って無かったことにはしない。** 警告としてログに
     残す。
+
+    `count_terms` が偽なら、イベントは残し、用語の参照回数だけを増やさない
+    (ADR-0018 補記2)。
     """
     try:
         ns = await NamespaceRepository(session).get(namespace)
@@ -185,7 +196,7 @@ async def _record_access(
                     "(ストアの応答の形が想定と違います)。記録は続けます",
                     namespace,
                 )
-        await AccessRepository(session).record(record)
+        await AccessRepository(session).record(record, count_terms=count_terms)
     except Exception:
         logger.exception(
             "名前空間 '%s' のアクセスログを記録できませんでした。応答はそのまま返します",
@@ -201,6 +212,7 @@ async def _run_rdf_query(
     session: SessionDep,
     settings: SettingsDep,
     store: StoreDep,
+    count_terms: bool,
 ) -> Response:
     """`CONSTRUCT` / `DESCRIBE` を実行して `text/turtle` を返す(ADR-0034)。
 
@@ -263,6 +275,7 @@ async def _run_rdf_query(
         actor=principal_id_of(principal),
         query=query,
         rdf=result,
+        count_terms=count_terms,
     )
     rdf_response = Response(content=result.turtle, media_type=TURTLE_MEDIA_TYPE)
     if found:
@@ -382,6 +395,7 @@ async def run_query(
             session=session,
             settings=settings,
             store=store,
+            count_terms=payload.purpose == "context",
         )
 
     try:
@@ -427,5 +441,6 @@ async def run_query(
         actor=principal_id_of(principal),
         query=payload.query,
         results=results,
+        count_terms=payload.purpose == "context",
     )
     return capped.payload

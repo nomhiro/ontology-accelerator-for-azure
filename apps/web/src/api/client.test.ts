@@ -72,7 +72,7 @@ describe("ApiClient", () => {
     const unauthorized = new ApiError(401, "x", "/namespaces");
     const forbidden = new ApiError(403, "x", "/namespaces");
 
-    expect(unauthorized.remedy).toContain("get-access-token");
+    expect(unauthorized.remedy).toContain("サインインし直して");
     expect(forbidden.remedy).toContain("ロール");
     expect(unauthorized.remedy).not.toBe(forbidden.remedy);
   });
@@ -133,5 +133,35 @@ describe("ApiClient", () => {
     expect(request.method).toBe("POST");
     expect(request.headers.get("Content-Type")).toBe("application/json");
     expect(await request.text()).toBe(JSON.stringify({ reason: "レビュー依頼" }));
+  });
+
+  it("期限が切れたら 1 度だけ取り直して、同じ要求を送り直す", async () => {
+    // 取り直さないと、理由を書いている間に切れて、書いた物ごと失う。
+    const sent: (string | null)[] = [];
+    const impl = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("Authorization");
+      sent.push(auth);
+      return auth === "Bearer new" ? jsonResponse({ ok: true }) : jsonResponse({ detail: "期限切れ" }, 401);
+    }) as typeof fetch;
+    const client = new ApiClient({ baseUrl: "http://localhost:8000", token: "old", fetchImpl: impl, refreshToken: async () => "new" });
+
+    await expect(client.post("/x", {})).resolves.toEqual({ ok: true });
+    await client.get("/y");
+    expect(sent).toEqual(["Bearer old", "Bearer new", "Bearer new"]);
+  });
+
+  it("取り直しても断られたら、繰り返さずに伝える", async () => {
+    let calls = 0;
+    const impl = (async () => {
+      calls += 1;
+      return jsonResponse({ detail: "x" }, 401);
+    }) as typeof fetch;
+    const client = new ApiClient({ baseUrl: "http://localhost:8000", token: "old", fetchImpl: impl, refreshToken: async () => "new" });
+    await expect(client.get("/x")).rejects.toMatchObject({ status: 401 });
+    expect(calls).toBe(2);
+
+    const signedOut = new ApiClient({ baseUrl: "http://localhost:8000", token: "old", fetchImpl: impl, refreshToken: async () => null });
+    await expect(signedOut.get("/x")).rejects.toMatchObject({ status: 401 });
+    expect(calls).toBe(3);
   });
 });

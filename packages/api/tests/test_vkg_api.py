@@ -1017,7 +1017,7 @@ async def test_記録に失敗してもクエリは失敗しない(
 
     original = access_module.AccessRepository.record
 
-    async def _boom(self: Any, record: Any) -> None:
+    async def _boom(self: Any, record: Any, *, count_terms: bool = True) -> None:
         raise RuntimeError("記録できません(検証用)")
 
     access_module.AccessRepository.record = _boom  # type: ignore[method-assign]

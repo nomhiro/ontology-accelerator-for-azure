@@ -10,12 +10,14 @@
 
 import { describe, expect, it } from "vitest";
 
+import { changesOf } from "./changes";
 import {
   type DiffResponse,
   type DiffSummary,
   NOT_COMPUTED_STATUS,
-  hasRemovedTerms,
+  changesUnmeasured,
   presentDiff,
+  reviewedDiff,
 } from "./diff";
 
 function summary(overrides: Partial<DiffSummary> = {}): DiffSummary {
@@ -39,10 +41,6 @@ function summary(overrides: Partial<DiffSummary> = {}): DiffSummary {
   };
 }
 
-function response(diff: DiffSummary | null): DiffResponse {
-  return { diff, owners: [] };
-}
-
 describe("presentDiff", () => {
   it("計算していないことを「変更が無い」と同じ形にしない", () => {
     // **これが ADR-0044 決定1 の本体である。**
@@ -51,7 +49,6 @@ describe("presentDiff", () => {
     // する(`diff.py` の `is_empty` も `False` になる)。画面が
     // 「追加 0 / 削除 0」と出すと、**レビュアは「変更が無い」と読む**。
     const notComputed = presentDiff(
-      response(
         summary({
           triple_status: NOT_COMPUTED_STATUS,
           blank_node_count: 1200,
@@ -60,10 +57,8 @@ describe("presentDiff", () => {
           modified_terms: null,
           modified_term_count: null,
           empty: false,
-        }),
-      ),
-    );
-    const empty = presentDiff(response(summary({ empty: true })));
+        }));
+    const empty = presentDiff(summary({ empty: true }));
 
     expect(notComputed.kind).toBe("not-computed");
     expect(empty.kind).toBe("empty");
@@ -72,9 +67,7 @@ describe("presentDiff", () => {
   });
 
   it("計算していないときは理由と件数を運ぶ", () => {
-    const presentation = presentDiff(
-      response(summary({ triple_status: NOT_COMPUTED_STATUS, blank_node_count: 1200 })),
-    );
+    const presentation = presentDiff(summary({ triple_status: NOT_COMPUTED_STATUS, blank_node_count: 1200 }));
     if (presentation.kind !== "not-computed") {
       throw new Error("not-computed を期待した");
     }
@@ -87,20 +80,17 @@ describe("presentDiff", () => {
   it("計算していないときは件数を見ない", () => {
     // `empty` が `true` で来ても(API の実装が変わっても)、
     // **状態を直接見ているので「変更なし」にはならない。**
-    const presentation = presentDiff(
-      response(summary({ triple_status: NOT_COMPUTED_STATUS, empty: true })),
-    );
+    const presentation = presentDiff(summary({ triple_status: NOT_COMPUTED_STATUS, empty: true }));
     expect(presentation.kind).toBe("not-computed");
   });
 
   it("基準の版が無いことを「変更が無い」と混同しない", () => {
     // 最初の版は `diff` が `null` で返る。**0 件ではない。**
-    expect(presentDiff(response(null)).kind).toBe("no-base");
+    expect(presentDiff(null).kind).toBe("no-base");
   });
 
   it("変更があれば中身を運ぶ", () => {
     const presentation = presentDiff(
-      response(
         summary({
           removed_terms: ["https://e.example/#Gone"],
           removed_term_count: 1,
@@ -111,9 +101,7 @@ describe("presentDiff", () => {
           modified_terms: ["https://e.example/#Changed"],
           modified_term_count: 1,
           removed_triple_count: 2,
-        }),
-      ),
-    );
+        }));
     if (presentation.kind !== "changed") {
       throw new Error("changed を期待した");
     }
@@ -126,9 +114,7 @@ describe("presentDiff", () => {
   it("変更された用語の「測っていない」を 0 件にしない", () => {
     // **`modified_terms` は `null` になりうる**(`diff.py` の `summary()`)。
     // これを空配列に畳むと「変更された用語は無い」と読まれる。
-    const presentation = presentDiff(
-      response(summary({ modified_terms: null, modified_term_count: null })),
-    );
+    const presentation = presentDiff(summary({ modified_terms: null, modified_term_count: null }));
     if (presentation.kind !== "changed") {
       throw new Error("changed を期待した");
     }
@@ -137,9 +123,7 @@ describe("presentDiff", () => {
   });
 
   it("一覧が切られていることを運ぶ", () => {
-    const presentation = presentDiff(
-      response(summary({ truncated: true, added_terms: ["a"], added_term_count: 500 })),
-    );
+    const presentation = presentDiff(summary({ truncated: true, added_terms: ["a"], added_term_count: 500 }));
     if (presentation.kind !== "changed") {
       throw new Error("changed を期待した");
     }
@@ -150,28 +134,55 @@ describe("presentDiff", () => {
   });
 });
 
-describe("hasRemovedTerms", () => {
-  it("消えた用語があれば true", () => {
-    const presentation = presentDiff(
-      response(summary({ removed_terms: ["x"], removed_term_count: 1 })),
-    );
-    expect(hasRemovedTerms(presentation)).toBe(true);
+describe("変更された用語を測っていないとき", () => {
+  const skipped = summary({
+    triple_status: NOT_COMPUTED_STATUS,
+    modified_terms: null,
+    modified_term_count: null,
+    removed_terms: ["x:gone"],
+    removed_term_count: 1,
+    added_terms: ["x:new"],
+    added_term_count: 1,
   });
 
-  it("変更が無ければ false", () => {
-    expect(hasRemovedTerms(presentDiff(response(summary({ empty: true }))))).toBe(false);
+  it("API が正確に返している、消えた用語と追加を捨てない", () => {
+    // 捨てると、承認を押して断られるまで気づけない(ADR-0044 補記2)。
+    const presentation = presentDiff(skipped);
+    if (presentation.kind !== "not-computed") {
+      throw new Error("not-computed を期待した");
+    }
+    expect(presentation.removedTerms).toEqual(["x:gone"]);
+    expect(presentation.addedTerms).toEqual(["x:new"]);
+    expect([...changesOf(presentation)]).toEqual([["x:new", "added"]]);
   });
 
-  it("最初の版は false(消える対象が無い)", () => {
-    expect(hasRemovedTerms(presentDiff(response(null)))).toBe(false);
+  it("印の無い用語を「変わっていない」と言えないことが分かる", () => {
+    expect(changesUnmeasured(presentDiff(skipped))).toBe(true);
+    expect(changesUnmeasured(presentDiff(summary({ modified_terms: null })))).toBe(true);
+    expect(changesUnmeasured(presentDiff(summary({})))).toBe(false);
+  });
+});
+
+describe("reviewedDiff", () => {
+  const live: DiffResponse = { base_version: "1.1.0", diff: summary({ removed_terms: ["x:later"], removed_term_count: 1 }), owners: [] };
+  const recorded = JSON.stringify({ ...summary({ added_terms: ["x:new"], added_term_count: 1 }), base_version: "0.9.0" });
+
+  it("レビュー中の版は、いま承認されている版と比べる", () => {
+    expect(reviewedDiff("in-review", live, []).base).toBe("1.1.0");
   });
 
-  it("計算していないときは false ではなく null", () => {
-    // **`false` にすると「消えた用語は無い」と読まれる。**
-    // 承認は 422 で止まりうるので、分からないと言わなければならない。
-    const presentation = presentDiff(
-      response(summary({ triple_status: NOT_COMPUTED_STATUS })),
-    );
-    expect(hasRemovedTerms(presentation)).toBeNull();
+  it("旧版で、後から増えた用語を「消えた用語」と言わない", () => {
+    const { base, presentation } = reviewedDiff("superseded", live, [{ action: "approved", diff: recorded }]);
+    expect(base).toBe("0.9.0");
+    expect(presentation).toMatchObject({ kind: "changed", removedTermCount: 0, addedTerms: ["x:new"] });
+  });
+
+  it("承認時の記録が無ければ、最初の版だと決めつけない", () => {
+    for (const diff of [null, undefined, "{壊れた"]) {
+      expect(reviewedDiff("approved", { base_version: null, diff: null, owners: [] }, [{ action: "approved", diff }])).toEqual({
+        base: null,
+        presentation: { kind: "no-record" },
+      });
+    }
   });
 });

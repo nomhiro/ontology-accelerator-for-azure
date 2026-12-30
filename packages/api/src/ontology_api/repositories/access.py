@@ -64,8 +64,12 @@ class AccessRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def record(self, record: AccessRecord) -> None:
+    async def record(self, record: AccessRecord, *, count_terms: bool = True) -> None:
         """1 回のクエリを記録する。
+
+        `count_terms` が偽なら、イベントだけを残す。**用語の参照回数は
+        「エージェントに渡っているか」の指標であり**、人がレビュー画面で
+        眺めた分を混ぜない(ADR-0018 決定4・補記2)。
 
         **呼び出し元は失敗を握り潰すこと**(ADR-0018 決定3)。アクセスログは
         読み取りの副産物であって、読み取りの前提条件ではない。
@@ -86,7 +90,7 @@ class AccessRepository:
                 vkg_mapping_revision=record.vkg_mapping_revision,
             )
         )
-        if record.terms:
+        if record.terms and count_terms:
             # **1 文にまとめる。** 用語ごとに投げると往復が数千回になる。
             #
             # `last_accessed_at` は `now()`(トランザクション開始時刻)に任せず
